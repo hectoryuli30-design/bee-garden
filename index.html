@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#172b35">
+  <title>Bee Garden</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: ui-rounded, "Trebuchet MS", system-ui, sans-serif;
+      background: #172b35;
+      color: #fff8df;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: 14px;
+      background:
+        radial-gradient(ellipse at 50% 5%, #31515a 0, transparent 55%),
+        #172b35;
+    }
+    .game {
+      width: min(100%, 900px);
+      overflow: hidden;
+      border: 1px solid #587b70;
+      border-radius: 24px;
+      background: #203b41;
+      box-shadow: 0 24px 80px #07151999;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: #203b41;
+    }
+    h1 { margin: 0; font-size: clamp(20px, 5vw, 29px); letter-spacing: .02em; }
+    .stats { display: flex; gap: 8px; }
+    .stat {
+      min-width: 90px;
+      padding: 7px 11px;
+      border: 1px solid #55736b;
+      border-radius: 12px;
+      background: #172e35;
+      font-size: 13px;
+      text-align: center;
+    }
+    .stat b { display: block; color: #ffd86d; font-size: 18px; }
+    .stage { position: relative; background: #8dca83; }
+    canvas { display: block; width: 100%; aspect-ratio: 800 / 520; touch-action: none; }
+    .hint {
+      position: absolute;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: calc(100% - 24px);
+      padding: 7px 12px;
+      border: 1px solid #ffffff66;
+      border-radius: 999px;
+      background: #17333dcc;
+      color: #fff8df;
+      font-size: 13px;
+      text-align: center;
+      pointer-events: none;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px 15px;
+      color: #d6e5cb;
+      font-size: 13px;
+    }
+    button {
+      border: 0;
+      border-radius: 12px;
+      padding: 10px 15px;
+      background: #ffcf57;
+      color: #34280d;
+      font: inherit;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    button:active { transform: translateY(1px); }
+    @media (max-width: 520px) {
+      body { padding: 0; }
+      .game { border: 0; border-radius: 0; min-height: 100svh; display: flex; flex-direction: column; justify-content: center; }
+      header { padding: 12px; }
+      .stats { gap: 5px; }
+      .stat { min-width: 70px; padding: 6px; font-size: 11px; }
+      .stat b { font-size: 16px; }
+      .controls { padding: 10px 12px 16px; }
+      .hint { font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="game">
+    <header>
+      <h1>🐝 Bee Garden</h1>
+      <div class="stats" aria-live="polite">
+        <div class="stat">Polen<b id="pollen">0 / 30</b></div>
+        <div class="stat">Miel<b id="honey">0</b></div>
+      </div>
+    </header>
+    <div class="stage">
+      <canvas id="field" aria-label="Campo de flores: mueve la abeja para recolectar polen"></canvas>
+      <div class="hint" id="hint">Toca un lugar para volar allí · vuelve a la colmena para hacer miel</div>
+    </div>
+    <footer class="controls">
+      <span>Recoge flores hasta llenar la cesta y vuelve al panal.</span>
+      <button id="restart" type="button">Empezar de nuevo</button>
+    </footer>
+  </main>
+  <script>
+    (() => {
+      const canvas = document.querySelector("#field");
+      const ctx = canvas.getContext("2d");
+      const pollenText = document.querySelector("#pollen");
+      const honeyText = document.querySelector("#honey");
+      const hint = document.querySelector("#hint");
+      const restart = document.querySelector("#restart");
+      const W = 800, H = 520, capacity = 30;
+      let scale = 1, pollen = 0, honey = 0, last = 0, messageTimer = 0;
+      const bee = { x: 400, y: 270, tx: 400, ty: 270, angle: 0, bob: 0 };
+      const hive = { x: 76, y: 82, r: 43 };
+      const flowers = [];
+      const colors = ["#ff7992", "#fff1a6", "#b89cff", "#ffae58", "#f7f7e7"];
+      const keys = new Set();
+      const pointer = { active: false, x: 0, y: 0 };
+      let joystick = null;
+      let audio;
+
+      function reset() {
+        pollen = 0; honey = 0;
+        bee.x = bee.tx = 400; bee.y = bee.ty = 270;
+        flowers.length = 0;
+        for (let i = 0; i < 36; i++) {
+          const x = 145 + Math.random() * 620;
+          const y = 55 + Math.random() * 410;
+          if (Math.hypot(x - hive.x, y - hive.y) > 105) {
+            flowers.push({ x, y, r: 10 + Math.random() * 5, color: colors[i % colors.length], phase: Math.random() * 6.28, stock: 3 });
+          }
+        }
+        updateUI();
+      }
+
+      function resize() {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+        scale = canvas.width / W;
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      function updateUI() {
+        pollenText.textContent = `${pollen} / ${capacity}`;
+        honeyText.textContent = honey;
+      }
+      function say(text, duration = 1800) {
+        hint.textContent = text;
+        messageTimer = duration;
+      }
+      function sound(frequency = 660, duration = 0.06) {
+        try {
+          audio ||= new (window.AudioContext || window.webkitAudioContext)();
+          const oscillator = audio.createOscillator();
+          const gain = audio.createGain();
+          oscillator.frequency.value = frequency;
+          gain.gain.setValueAtTime(0.035, audio.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + duration);
+          oscillator.connect(gain); gain.connect(audio.destination);
+          oscillator.start(); oscillator.stop(audio.currentTime + duration);
+        } catch { /* Audio is optional; the game works without it. */ }
+      }
+      function worldPoint(event) {
+        const rect = canvas.getBoundingClientRect();
+        return { x: (event.clientX - rect.left) / rect.width * W, y: (event.clientY - rect.top) / rect.height * H };
+      }
+      canvas.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        canvas.setPointerCapture(event.pointerId);
+        const point = worldPoint(event);
+        if (point.x < 130 && point.y > H - 155) {
+          joystick = { id: event.pointerId, x: point.x, y: point.y, dx: 0, dy: 0 };
+        } else {
+          pointer.active = true; pointer.x = point.x; pointer.y = point.y;
+          bee.tx = point.x; bee.ty = point.y;
+        }
+      });
+      canvas.addEventListener("pointermove", event => {
+        const point = worldPoint(event);
+        if (joystick && joystick.id === event.pointerId) {
+          joystick.dx = Math.max(-1, Math.min(1, (point.x - joystick.x) / 42));
+          joystick.dy = Math.max(-1, Math.min(1, (point.y - joystick.y) / 42));
+        } else if (pointer.active) {
+          pointer.x = point.x; pointer.y = point.y;
+          bee.tx = point.x; bee.ty = point.y;
+        }
+      });
+      function pointerEnd(event) {
+        if (joystick && joystick.id === event.pointerId) joystick = null;
+        pointer.active = false;
+      }
+      canvas.addEventListener("pointerup", pointerEnd);
+      canvas.addEventListener("pointercancel", pointerEnd);
+      window.addEventListener("keydown", event => {
+        if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(event.key)) event.preventDefault();
+        keys.add(event.key.toLowerCase());
+      });
+      window.addEventListener("keyup", event => keys.delete(event.key.toLowerCase()));
+      restart.addEventListener("click", reset);
+
+      function roundedRect(x, y, w, h, r, color) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        ctx.fill();
+      }
+      function drawFlower(f, t) {
+        const sway = Math.sin(t * 0.0015 + f.phase) * 2;
+        ctx.save(); ctx.translate(f.x + sway, f.y);
+        ctx.strokeStyle = "#397d4a"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(0, 3); ctx.quadraticCurveTo(3, 18, -2, 26); ctx.stroke();
+        ctx.fillStyle = "#74b95f";
+        ctx.beginPath(); ctx.ellipse(-5, 15, 7, 3, -0.5, 0, Math.PI * 2); ctx.fill();
+        for (let i = 0; i < 6; i++) {
+          const a = i * Math.PI / 3;
+          ctx.fillStyle = f.stock ? f.color : "#c5c6a5";
+          ctx.beginPath(); ctx.arc(Math.cos(a) * f.r * 0.72, Math.sin(a) * f.r * 0.72, f.r * 0.48, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = "#ffd45d"; ctx.beginPath(); ctx.arc(0, 0, f.r * 0.42, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+      function drawHive(t) {
+        ctx.save(); ctx.translate(hive.x, hive.y);
+        ctx.shadowColor = "#493015"; ctx.shadowBlur = 12;
+        ctx.fillStyle = "#e5a944"; ctx.strokeStyle = "#9c652c"; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.ellipse(0, 0, hive.r, hive.r * 0.76, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.shadowBlur = 0;
+        for (let i = -1; i <= 1; i++) {
+          ctx.strokeStyle = "#9d672f"; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.ellipse(0, i * 13, hive.r * (0.86 - Math.abs(i) * 0.12), 10, 0, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.fillStyle = "#58351e"; ctx.beginPath(); ctx.ellipse(0, 3, 9, 7, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#fff2c2"; ctx.font = "bold 13px system-ui"; ctx.textAlign = "center"; ctx.fillText("COLMENA", 0, 60);
+        if (pollen > 0) {
+          ctx.strokeStyle = "#ffda69"; ctx.lineWidth = 4;
+          ctx.beginPath(); ctx.arc(0, 0, hive.r + 9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pollen / capacity); ctx.stroke();
+        }
+        ctx.restore();
+      }
+      function drawBee(t) {
+        ctx.save(); ctx.translate(bee.x, bee.y + Math.sin(t * 0.008) * 3); ctx.rotate(bee.angle);
+        ctx.globalAlpha = 0.68; ctx.fillStyle = "#f4ffff";
+        ctx.beginPath(); ctx.ellipse(-4, -10 + Math.sin(t * 0.03) * 3, 7, 11, -0.45, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(5, -10 - Math.sin(t * 0.03) * 3, 7, 11, 0.45, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "#ffd447"; ctx.strokeStyle = "#8b5a22"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(0, 0, 17, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = "#342c24"; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(-5, -10); ctx.lineTo(-5, 10); ctx.moveTo(5, -10); ctx.lineTo(5, 10); ctx.stroke();
+        ctx.fillStyle = "#26333a"; ctx.beginPath(); ctx.arc(11, -3, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+      function drawJoystick() {
+        if (!joystick) return;
+        ctx.save(); ctx.globalAlpha = 0.55;
+        ctx.fillStyle = "#173b3d"; ctx.beginPath(); ctx.arc(joystick.x, joystick.y, 38, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#fff2c2"; ctx.beginPath(); ctx.arc(joystick.x + joystick.dx * 19, joystick.y + joystick.dy * 19, 17, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+      function draw(t) {
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        const sky = ctx.createLinearGradient(0, 0, 0, H);
+        sky.addColorStop(0, "#a9df8b"); sky.addColorStop(1, "#75ba6d");
+        ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#d9efaa";
+        for (let i = 0; i < 7; i++) {
+          ctx.beginPath(); ctx.ellipse(90 + i * 130, 535, 100, 34, 0, 0, Math.PI * 2); ctx.fill();
+        }
+        for (let i = 0; i < 48; i++) {
+          const x = (i * 173 + 37) % W, y = (i * 97 + 23) % H;
+          ctx.fillStyle = i % 2 ? "#ffffff60" : "#f8e98c70";
+          ctx.beginPath(); ctx.arc(x, y, i % 3 + 1, 0, Math.PI * 2); ctx.fill();
+        }
+        flowers.forEach(f => drawFlower(f, t));
+        drawHive(t); drawBee(t); drawJoystick();
+      }
+      function update(dt, t) {
+        if (messageTimer > 0) {
+          messageTimer -= dt;
+          if (messageTimer <= 0) hint.textContent = "Toca un lugar para volar allí · vuelve a la colmena para hacer miel";
+        }
+        let dx = 0, dy = 0;
+        if (keys.has("arrowleft") || keys.has("a")) dx--;
+        if (keys.has("arrowright") || keys.has("d")) dx++;
+        if (keys.has("arrowup") || keys.has("w")) dy--;
+        if (keys.has("arrowdown") || keys.has("s")) dy++;
+        if (joystick) { dx = joystick.dx; dy = joystick.dy; }
+        if (dx || dy) {
+          const length = Math.hypot(dx, dy) || 1;
+          bee.tx = bee.x + dx / length * 100;
+          bee.ty = bee.y + dy / length * 100;
+        }
+        const vx = bee.tx - bee.x, vy = bee.ty - bee.y;
+        bee.angle = Math.atan2(vy, vx);
+        const step = Math.min(1, dt * 0.006);
+        bee.x += vx * step; bee.y += vy * step;
+        bee.x = Math.max(22, Math.min(W - 22, bee.x));
+        bee.y = Math.max(24, Math.min(H - 26, bee.y));
+
+        if (pollen > 0 && Math.hypot(bee.x - hive.x, bee.y - hive.y) < hive.r + 25) {
+          honey += pollen;
+          pollen = 0;
+          updateUI(); sound(880, 0.12);
+          say("¡Miel hecha! Cesta vacía; sal a buscar más flores.", 1500);
+        } else if (pollen < capacity) {
+          for (const f of flowers) {
+            if (f.stock > 0 && Math.hypot(bee.x - f.x, bee.y - f.y) < f.r + 13) {
+              const picked = Math.min(3, capacity - pollen, f.stock);
+              f.stock -= picked; pollen += picked;
+              updateUI(); sound(520 + pollen * 5, 0.045);
+              if (pollen === capacity) say("¡Cesta llena! Vuelve al panal amarillo.", 2500);
+              break;
+            }
+          }
+        }
+        if (flowers.every(f => f.stock === 0)) flowers.forEach(f => f.stock = 3);
+      }
+      function frame(t) {
+        const dt = Math.min(40, t - (last || t)); last = t;
+        update(dt, t); draw(t);
+        requestAnimationFrame(frame);
+      }
+      reset();
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
